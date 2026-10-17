@@ -15,8 +15,15 @@ CADDY_REPO=https://github.com/caddyserver/caddy
 
 die() { echo "error: $*" >&2; exit 1; }
 
-# prints "module version" lines of plugins.txt, comments removed
-plugin_lines() { sed -e 's/#.*//' -e '/^[[:space:]]*$/d' "$PLUGINS"; }
+# plugins.txt lines:  <module> <version> [<branch>]          bundled (imported) module
+#                     dep <module> <version> [<branch>]      go.mod pin only, not imported
+# With a branch (e.g. main) "update-plugins" pins the version to the branch head
+# (a pseudo-version, still reproducible) and "check" compares against that head.
+all_lines() { sed -e 's/#.*//' -e '/^[[:space:]]*$/d' "$PLUGINS"; }
+# "module version [branch]" of bundled modules
+plugin_lines() { all_lines | awk '$1 != "dep"'; }
+# "module version [branch]" of dependency pins
+dep_lines() { all_lines | awk '$1 == "dep" {print $2, $3, $4}'; }
 
 latest_caddy() {
 	git ls-remote --tags --refs "$CADDY_REPO" 'v2.*' | sed 's#.*refs/tags/##' |
@@ -28,29 +35,32 @@ latest_caddy() {
 latest_module() {
 	local d; d=$(mktemp -d)
 	( cd "$d" && go mod init x >/dev/null 2>&1 &&
-	  GOPROXY=direct GOFLAGS=-mod=mod GOTOOLCHAIN=local go list -m -f '{{.Version}}' "$1@latest" )
+	  GOPROXY=direct GOFLAGS=-mod=mod GOTOOLCHAIN=local go list -m -f '{{.Version}}' "$1@${2:-latest}" )
 	rm -rf "$d"
 }
 
 cmd_check() {
-	local cur new rc=0 mod ver
+	local new rc=0 mod ver branch tag
 	echo "caddy latest tag: $(latest_caddy)"
-	while read -r mod ver; do
-		new=$(latest_module "$mod" 2>/dev/null) || new="?"
-		if [ "$new" = "$ver" ]; then printf '  ok       %-45s %s\n' "$mod" "$ver"
-		else printf '  UPDATE   %-45s %s -> %s\n' "$mod" "$ver" "$new"; rc=1; fi
-	done < <(plugin_lines)
+	while read -r mod ver branch; do
+		new=$(latest_module "$mod" "${branch:-latest}" 2>/dev/null) || new="?"
+		tag=${branch:+ [$branch]}
+		if [ "$new" = "$ver" ]; then printf '  ok       %-45s %s%s\n' "$mod" "$ver" "$tag"
+		else printf '  UPDATE   %-45s %s -> %s%s\n' "$mod" "$ver" "$new" "$tag"; rc=1; fi
+	done < <(all_lines | sed 's/^dep[[:space:]]\+//')
 	return $rc
 }
 
 cmd_update_plugins() {
-	local tmp mod ver new; tmp=$(mktemp)
+	local tmp mod ver branch prefix new; tmp=$(mktemp)
 	while IFS= read -r line; do
 		case "$line" in
 		''|'#'*) echo "$line" >>"$tmp" ;;
-		*) read -r mod ver <<<"$line"
-		   new=$(latest_module "$mod") || die "cannot resolve $mod"
-		   echo "$mod $new" >>"$tmp" ;;
+		*) prefix=""
+		   case "$line" in dep\ *) prefix="dep "; line=${line#dep } ;; esac
+		   read -r mod ver branch <<<"$line"
+		   new=$(latest_module "$mod" "${branch:-latest}") || die "cannot resolve $mod ${branch:-latest}"
+		   echo "$prefix$mod $new${branch:+ $branch}" >>"$tmp" ;;
 		esac
 	done <"$PLUGINS"
 	mv "$tmp" "$PLUGINS"
@@ -60,17 +70,21 @@ cmd_update_plugins() {
 cmd_bump_freebsd() {
 	local repo=${1:?REPO_DIR}; local mk=$repo/www/caddy-custom/Makefile
 	[ -f "$mk" ] || die "$mk not found"
-	local list="" mod ver
-	while read -r mod ver; do list+="	$mod@$ver \\"$'\n'; done < <(plugin_lines)
+	local list="" deps="" mod ver branch
+	while read -r mod ver branch; do list+="	$mod@$ver \\"$'\n'; done < <(plugin_lines)
 	list=${list%$' \\\n'}   # last line without continuation
-	python3 -I - "$mk" "$list" <<'PY'
+	while read -r mod ver branch; do [ -n "$mod" ] && deps+="$mod@$ver "; done < <(dep_lines)
+	python3 -I - "$mk" "$list" "${deps% }" <<'PY'
 import re, sys
-mk, lst = sys.argv[1], sys.argv[2]
+mk, lst, deps = sys.argv[1], sys.argv[2], sys.argv[3]
 s = open(mk).read()
 new = "CADDY_CUSTOM_PLUGINS?=\t\\\n" + lst.rstrip("\\\n ") + "\n"
 s2, n = re.subn(r"CADDY_CUSTOM_PLUGINS\?=\t\\\n(?:\t.*\\\n)*\t[^\n]*\n", new, s, count=1)
 if n != 1:
     sys.exit("CADDY_CUSTOM_PLUGINS block not found in " + mk)
+s2, n = re.subn(r"^CADDY_CUSTOM_DEPS\?=.*$", "CADDY_CUSTOM_DEPS?=\t" + deps, s2, count=1, flags=re.M)
+if n != 1:
+    sys.exit("CADDY_CUSTOM_DEPS line not found in " + mk)
 open(mk, "w").write(s2)
 PY
 	echo "updated $mk"
@@ -102,7 +116,8 @@ cmd_bump_obs() {
 
 	( cd "$w/new"
 	  export GOFLAGS=-mod=mod
-	  while read -r mod pver; do go get "$mod@$pver"; done < <(plugin_lines)
+	  while read -r mod pver _; do go get "$mod@$pver"; done < <(plugin_lines)
+	  while read -r mod pver _; do [ -n "$mod" ] && go get "$mod@$pver"; done < <(dep_lines)
 	  go mod tidy
 	  go mod vendor )
 
@@ -142,6 +157,7 @@ $date - $who
 - Update to version $ver
 - Refresh caddy-custom-plugins.patch and vendor.tar.gz, bundled modules:
 $(plugin_lines | awk '{print "  * " $1 " " $2}')
+$(dep_lines | awk 'NF {print "  * (pinned dependency) " $1 " " $2}')
 "
 	printf '%s\n' "$entry" | cat - "$osc/caddy.changes" >"$w/changes" && mv "$w/changes" "$osc/caddy.changes"
 

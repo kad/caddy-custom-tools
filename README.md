@@ -6,7 +6,10 @@ ratelimit, cloudflare DNS and wstunnel:
 - openSUSE (OBS): `home:kad:branches:server:http/caddy`
 - FreeBSD port overlay: https://github.com/kad/caddy-freebsd
 
-`plugins.txt` is the single list of modules and pinned versions.
+`plugins.txt` is the single list of modules and pinned versions. A module can
+follow a branch (for example wstunnel-go `main`) instead of releases, see the
+comments in that file: `update-plugins` then pins the branch head as a
+pseudo-version, and `check` reports when the branch moved.
 
     ./tools.sh check                      # newer caddy tag / plugin versions upstream?
     ./tools.sh update-plugins             # pin plugins.txt to the latest versions

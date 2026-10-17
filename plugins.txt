@@ -1,6 +1,17 @@
 # Single list of bundled caddy modules: <go module path> <version>
-# Version is a tag or pseudo-version; "latest" is resolved by
-# "tools.sh update-plugins". Used by both the openSUSE and the FreeBSD package.
+# Version is a tag or pseudo-version, used by both the openSUSE and the FreeBSD
+# package. "tools.sh update-plugins" moves it to the latest release, or, if a
+# third column names a branch, to the head of that branch (as a pseudo-version,
+# so builds stay reproducible).
+#
+#   <module> <version> [<branch>]        bundled module (imported into caddy)
+#   dep <module> <version> [<branch>]    only pinned in go.mod, not imported
+#
+# To follow wstunnel-go master instead of releases, use both lines (the plugin's
+# go.mod on main still requires the old core v0.0.1, so the core is pinned too):
+#   github.com/kad/wstunnel-go/pkg/caddy v0.0.4 main
+#   dep github.com/kad/wstunnel-go v0.0.4 main
+# then run "./tools.sh update-plugins" to resolve them to the current head.
 github.com/mholt/caddy-l4 v0.1.2
 github.com/mholt/caddy-dynamicdns v0.0.0-20260805195708-67d107a42c02
 github.com/mholt/caddy-ratelimit v0.1.0
