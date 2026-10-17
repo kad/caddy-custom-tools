@@ -1,0 +1,41 @@
+# caddy-custom-tools
+
+Maintenance helper for the custom caddy builds that bundle layer4, dynamicdns,
+ratelimit, cloudflare DNS and wstunnel:
+
+- openSUSE (OBS): `home:kad:branches:server:http/caddy`
+- FreeBSD port overlay: https://github.com/kad/caddy-freebsd
+
+`plugins.txt` is the single list of modules and pinned versions.
+
+    ./tools.sh check                      # newer caddy tag / plugin versions upstream?
+    ./tools.sh update-plugins             # pin plugins.txt to the latest versions
+    ./tools.sh bump-obs OSC_DIR [VER]     # new caddy version (default: latest tag)
+    ./tools.sh bump-freebsd REPO_DIR      # plugins.txt -> www/caddy-custom/Makefile
+
+## Typical update
+
+    ./tools.sh check
+    ./tools.sh update-plugins             # only if plugin updates are wanted
+
+    # openSUSE
+    ./tools.sh bump-obs ~/opensuse/home:kad:branches:server:http/caddy
+    cd ~/opensuse/home:kad:branches:server:http/caddy && osc addremove && osc diff && osc commit
+
+    # FreeBSD
+    ./tools.sh bump-freebsd /work/git/github.com/kad/caddy-freebsd
+    # on the build host: update the ports tree, then make package (see that README)
+
+`bump-obs` clones the caddy tag, adds `cmd/caddy/plugins.go`, runs
+`go get`/`go mod tidy`/`go mod vendor`, writes `caddy-custom-plugins.patch`,
+`caddy-X.Y.Z.tar.gz` and `vendor.tar.gz`, rebuilds from those exact files and
+checks the binary version and modules before touching the OBS checkout. It then
+updates `Version:`, `golang(API)`, `_service`, `_servicedata` and adds a
+changelog entry (author from `git config`, or `CHANGELOG_AUTHOR`). It needs a
+local Go at least as new as the `go` line of the resulting `go.mod`.
+
+The FreeBSD port takes the caddy version from `www/caddy` in the ports tree, so
+only plugin pins are written there.
+
+Not automated: the example configurations exist in both packages (paths differ)
+and are edited by hand.
