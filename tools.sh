@@ -74,6 +74,10 @@ cmd_bump_freebsd() {
 	while read -r mod ver branch; do list+="	$mod@$ver \\"$'\n'; done < <(plugin_lines)
 	list=${list%$' \\\n'}   # last line without continuation
 	while read -r mod ver branch; do [ -n "$mod" ] && deps+="$mod@$ver "; done < <(dep_lines)
+	# xcaddy ignores a pseudo-version given in --with for a nested module (it
+	# falls back to the latest tag), so a plugin that follows a branch is pinned
+	# with --replace as well
+	while read -r mod ver branch; do [ -n "$branch" ] && deps+="$mod@$ver "; done < <(plugin_lines)
 	python3 -I - "$mk" "$list" "${deps% }" <<'PY'
 import re, sys
 mk, lst, deps = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -142,8 +146,12 @@ cmd_bump_obs() {
 
 	# install into the osc checkout
 	local gov; gov=$(sed -n 's/^go \([0-9]*\.[0-9]*\).*/\1/p' "$w/new/go.mod" | head -1)
-	rm -f "$osc"/caddy-*.tar.gz
-	cp "$w/caddy-$ver.tar.gz" "$w/vendor.tar.gz" "$w/caddy-custom-plugins.patch" "$osc/"
+	for f in "$osc"/caddy-*.tar.gz; do [ "$f" = "$osc/caddy-$ver.tar.gz" ] || rm -f "$f"; done
+	# keep an existing source tarball of the same version byte for byte (the
+	# regenerated one only differs in timestamps and would churn the package)
+	[ -f "$osc/caddy-$ver.tar.gz" ] || cp "$w/caddy-$ver.tar.gz" "$osc/"
+	cp "$w/vendor.tar.gz" "$w/caddy-custom-plugins.patch" "$osc/"
+	local oldver; oldver=$(sed -n 's/^Version:[[:space:]]*//p' "$osc/caddy.spec" | head -1)
 	sed -i -E "s/^(Version:[[:space:]]+).*/\1$ver/; s/golang\(API\) >= [0-9.]+/golang(API) >= $gov/" "$osc/caddy.spec"
 	sed -i -E "s#(<param name=\"revision\">)[^<]*#\1v$ver#" "$osc/_service"
 	sed -i -E "s#(<param name=\"changesrevision\">)[^<]*#\1$commit#" "$osc/_servicedata"
@@ -154,7 +162,7 @@ cmd_bump_obs() {
 	entry="-------------------------------------------------------------------
 $date - $who
 
-- Update to version $ver
+$([ "$oldver" = "$ver" ] && echo "- Update bundled modules (caddy stays at $ver)" || echo "- Update to version $ver")
 - Refresh caddy-custom-plugins.patch and vendor.tar.gz, bundled modules:
 $(plugin_lines | awk '{print "  * " $1 " " $2}')
 $(dep_lines | awk 'NF {print "  * (pinned dependency) " $1 " " $2}')
