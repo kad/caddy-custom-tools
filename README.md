@@ -1,7 +1,7 @@
 # caddy-custom-tools
 
 Maintenance helper for the custom caddy builds that bundle layer4, dynamicdns,
-ratelimit, cloudflare DNS and wstunnel:
+ratelimit, cloudflare and joker DNS, and wstunnel:
 
 - openSUSE (OBS): `home:kad:branches:server:http/caddy`
 - FreeBSD port overlay: https://github.com/kad/caddy-freebsd

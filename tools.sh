@@ -144,7 +144,7 @@ cmd_bump_obs() {
 	( cd "$w/verify/caddy-$ver" && tar -xzf "$w/vendor.tar.gz" && patch -p1 -s <"$w/caddy-custom-plugins.patch" &&
 	  unset GOFLAGS && go build -ldflags "-X github.com/caddyserver/caddy/v2.CustomVersion=v$ver" -o "$w/caddy" ./cmd/caddy )
 	[ "$("$w/caddy" version)" = "v$ver" ] || die "built binary reports $("$w/caddy" version)"
-	echo "modules:"; "$w/caddy" list-modules | grep -E 'layer4$|dynamic_dns$|rate_limit|cloudflare|wstunnel' | sed 's/^/  /'
+	echo "modules:"; "$w/caddy" list-modules | grep -E 'layer4$|dynamic_dns$|rate_limit|cloudflare|joker|wstunnel' | sed 's/^/  /'
 
 	# install into the osc checkout
 	local gov; gov=$(sed -n 's/^go \([0-9]*\.[0-9]*\).*/\1/p' "$w/new/go.mod" | head -1)
