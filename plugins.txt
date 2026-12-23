@@ -12,9 +12,9 @@
 #   github.com/kad/wstunnel-go/pkg/caddy v0.0.4 main
 #   dep github.com/kad/wstunnel-go v0.0.4 main
 # then run "./tools.sh update-plugins" to resolve them to the current head.
-github.com/mholt/caddy-l4 v0.1.2
+github.com/mholt/caddy-l4 v0.1.3
 github.com/mholt/caddy-dynamicdns v0.0.0-20260805195708-67d107a42c02
 github.com/mholt/caddy-ratelimit v0.1.0
 github.com/caddy-dns/cloudflare v0.2.4
 github.com/kad/caddy-dns-joker v0.0.0-20261223181443-7c641cd728fc
-github.com/kad/wstunnel-go/pkg/caddy v0.0.8
+github.com/kad/wstunnel-go/pkg/caddy v0.0.10
