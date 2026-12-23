@@ -5,6 +5,7 @@ ratelimit, cloudflare DNS and wstunnel:
 
 - openSUSE (OBS): `home:kad:branches:server:http/caddy`
 - FreeBSD port overlay: https://github.com/kad/caddy-freebsd
+- container image: `ghcr.io/kad/caddy-custom`
 
 `plugins.txt` is the single list of modules and pinned versions. A module can
 follow a branch (for example wstunnel-go `main`) instead of releases, see the
@@ -15,6 +16,24 @@ pseudo-version, and `check` reports when the branch moved.
     ./tools.sh update-plugins             # pin plugins.txt to the latest versions
     ./tools.sh bump-obs OSC_DIR [VER]     # new caddy version (default: latest tag)
     ./tools.sh bump-freebsd REPO_DIR      # plugins.txt -> www/caddy-custom/Makefile
+
+## Container image
+
+`Dockerfile` follows the [official image](https://hub.docker.com/_/caddy)
+practice: `xcaddy build` in `caddy:VER-builder-alpine`, binary copied into `caddy:VER-alpine`.
+Modules come from `plugins.txt`.
+
+    ./tools.sh docker [VER]               # default VER: the one in the Dockerfile
+    docker run -p 80:80 -p 443:443 -p 443:443/udp \
+        -v $PWD/Caddyfile:/etc/caddy/Caddyfile -v caddy_data:/data \
+        ghcr.io/kad/caddy-custom
+
+GitHub Actions publishes `ghcr.io/kad/caddy-custom:VER`, `:VER-alpine`, `:alpine` and `:latest` (amd64)
+when the image sources change on `master`, and on manual dispatch. Pull requests
+are built and checked, not published.
+
+Dependabot proposes new Caddy images and GitHub Actions versions. It cannot read
+`plugins.txt`: modules are still updated with `./tools.sh update-plugins`.
 
 ## Typical update
 

@@ -5,8 +5,10 @@
 #   tools.sh update-plugins            pin plugins.txt to the latest versions
 #   tools.sh bump-obs OSC_DIR [VER]    regenerate the OBS package sources
 #   tools.sh bump-freebsd REPO_DIR     write plugins.txt into the port Makefile
+#   tools.sh docker [VER]              build the image $IMAGE (default caddy-custom)
 #
 # Needs: git, go (>= what go.mod of the new caddy/plugins asks), curl, tar, diff.
+# "docker" needs only git and docker.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -176,10 +178,34 @@ $(dep_lines | awk 'NF {print "  * (pinned dependency) " $1 " " $2}')
 	echo "generated here; add bullet points if wanted. Work dir kept: $w"
 }
 
+cmd_docker() {
+	local image=${IMAGE:-caddy-custom} pinned ver mods mod _ suffix
+	pinned=$(sed -n 's/^FROM caddy:\([0-9.]*\)-alpine$/\1/p' "$HERE/Dockerfile")
+	[ -n "$pinned" ] || die "no caddy version in the Dockerfile"
+	ver=${1:-$pinned}; ver=${ver#v}
+	local args=(-t "$image:$ver" -t "$image:$ver-alpine")
+	if [ "$ver" = "$pinned" ]; then
+		args+=(-t "$image:latest" -t "$image:alpine")
+	else
+		# swap the Dockerfile's base images; "latest" stays on the pinned version
+		for suffix in builder-alpine alpine; do
+			args+=(--build-context "caddy:$pinned-$suffix=docker-image://caddy:$ver-$suffix")
+		done
+	fi
+	docker build --pull "${args[@]}" "$HERE"
+	[[ $(docker run --rm "$image:$ver" caddy version) == "v$ver"* ]] || die "image does not report v$ver"
+	mods=$(docker run --rm "$image:$ver" caddy list-modules --packages)
+	while read -r mod _; do
+		grep -qF " $mod" <<<"$mods" || die "module $mod missing from the image"
+	done < <(plugin_lines)
+	echo "built $image:$ver"
+}
+
 case "${1:-}" in
 	check) cmd_check ;;
 	update-plugins) cmd_update_plugins ;;
 	bump-obs) shift; cmd_bump_obs "$@" ;;
 	bump-freebsd) shift; cmd_bump_freebsd "$@" ;;
-	*) sed -n '2,10p' "$0"; exit 2 ;;
+	docker) shift; cmd_docker "$@" ;;
+	*) sed -n '2,12p' "$0"; exit 2 ;;
 esac
