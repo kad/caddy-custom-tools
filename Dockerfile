@@ -9,6 +9,7 @@ COPY plugins.txt /tmp/
 RUN set -eu; \
 	args=$(sed 's/#.*//' /tmp/plugins.txt | awk ' \
 		$1 == "dep" { print "--replace", $2 "=" $2 "@" $3; next } \
+		$1 == "pkg" { print "--with", $2; next } \
 		NF { print "--with", $1 "@" $2 } \
 		NF > 2 { print "--replace", $1 "=" $1 "@" $2 }'); \
 	xcaddy build $args

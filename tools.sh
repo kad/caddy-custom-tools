@@ -19,11 +19,14 @@ die() { echo "error: $*" >&2; exit 1; }
 
 # plugins.txt lines:  <module> <version> [<branch>]          bundled (imported) module
 #                     dep <module> <version> [<branch>]      go.mod pin only, not imported
+#                     pkg <import path>                      imported package, version set by "dep"
 # With a branch (e.g. main) "update-plugins" pins the version to the branch head
 # (a pseudo-version, still reproducible) and "check" compares against that head.
 all_lines() { sed -e 's/#.*//' -e '/^[[:space:]]*$/d' "$PLUGINS"; }
 # "module version [branch]" of bundled modules
-plugin_lines() { all_lines | awk '$1 != "dep"'; }
+plugin_lines() { all_lines | awk '$1 != "dep" && $1 != "pkg"'; }
+# import paths of bundled packages
+pkg_lines() { all_lines | awk '$1 == "pkg" {print $2}'; }
 # "module version [branch]" of dependency pins
 dep_lines() { all_lines | awk '$1 == "dep" {print $2, $3, $4}'; }
 
@@ -49,7 +52,7 @@ cmd_check() {
 		tag=${branch:+ [$branch]}
 		if [ "$new" = "$ver" ]; then printf '  ok       %-45s %s%s\n' "$mod" "$ver" "$tag"
 		else printf '  UPDATE   %-45s %s -> %s%s\n' "$mod" "$ver" "$new" "$tag"; rc=1; fi
-	done < <(all_lines | sed 's/^dep[[:space:]]\+//')
+	done < <(all_lines | sed -e '/^pkg[[:space:]]/d' -e 's/^dep[[:space:]]\+//')
 	return $rc
 }
 
@@ -57,7 +60,7 @@ cmd_update_plugins() {
 	local tmp mod ver branch prefix new; tmp=$(mktemp)
 	while IFS= read -r line; do
 		case "$line" in
-		''|'#'*) echo "$line" >>"$tmp" ;;
+		''|'#'*|pkg\ *) echo "$line" >>"$tmp" ;;
 		*) prefix=""
 		   case "$line" in dep\ *) prefix="dep "; line=${line#dep } ;; esac
 		   read -r mod ver branch <<<"$line"
@@ -74,6 +77,7 @@ cmd_bump_freebsd() {
 	[ -f "$mk" ] || die "$mk not found"
 	local list="" deps="" mod ver branch
 	while read -r mod ver branch; do list+="	$mod@$ver \\"$'\n'; done < <(plugin_lines)
+	while read -r mod; do list+="	$mod \\"$'\n'; done < <(pkg_lines)
 	list=${list%$' \\\n'}   # last line without continuation
 	while read -r mod ver branch; do [ -n "$mod" ] && deps+="$mod@$ver "; done < <(dep_lines)
 	# xcaddy ignores a pseudo-version given in --with for a nested module (it
@@ -116,7 +120,7 @@ cmd_bump_obs() {
 	{
 		echo 'package main'; echo; echo 'import ('
 		echo '	// custom modules bundled by the distribution'
-		plugin_lines | awk '{print $1}' | sort | sed 's/.*/	_ "&"/'
+		{ plugin_lines | awk '{print $1}'; pkg_lines; } | sort | sed 's/.*/	_ "&"/'
 		echo ')'
 	} >"$w/new/cmd/caddy/plugins.go"
 
@@ -167,6 +171,7 @@ $date - $who
 $([ "$oldver" = "$ver" ] && echo "- Update bundled modules (caddy stays at $ver)" || echo "- Update to version $ver")
 - Refresh caddy-custom-plugins.patch and vendor.tar.gz, bundled modules:
 $(plugin_lines | awk '{print "  * " $1 " " $2}')
+$(pkg_lines | sed 's/^/  * /')
 $(dep_lines | awk 'NF {print "  * (pinned dependency) " $1 " " $2}')
 "
 	printf '%s\n' "$entry" | cat - "$osc/caddy.changes" >"$w/changes" && mv "$w/changes" "$osc/caddy.changes"
@@ -198,6 +203,10 @@ cmd_docker() {
 	while read -r mod _; do
 		grep -qF " $mod" <<<"$mods" || die "module $mod missing from the image"
 	done < <(plugin_lines)
+	# packages are not caddy modules, list-modules never names them
+	while read -r mod; do
+		docker run --rm "$image:$ver" grep -qaF "$mod.init" /usr/bin/caddy || die "package $mod missing from the image"
+	done < <(pkg_lines)
 	echo "built $image:$ver"
 }
 

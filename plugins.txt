@@ -6,6 +6,8 @@
 #
 #   <module> <version> [<branch>]        bundled module (imported into caddy)
 #   dep <module> <version> [<branch>]    only pinned in go.mod, not imported
+#   pkg <import path>                    imported package that is not a caddy module;
+#                                        pin its go module with a "dep" line
 #
 # To follow wstunnel-go master instead of releases, use both lines (the plugin's
 # go.mod on main still requires the old core v0.0.1, so the core is pinned too):
@@ -17,4 +19,7 @@ github.com/mholt/caddy-dynamicdns v0.0.0-20260805195708-67d107a42c02
 github.com/mholt/caddy-ratelimit v0.1.0
 github.com/caddy-dns/cloudflare v0.2.4
 github.com/kad/caddy-dns-joker v0.0.0-20261223181443-7c641cd728fc
-github.com/kad/wstunnel-go/pkg/caddy v0.0.10
+github.com/kad/wstunnel-go/pkg/caddy v0.0.12
+dep github.com/kad/wstunnel-go v0.0.12
+pkg github.com/kad/wstunnel-go/pkg/auth/radius
+pkg github.com/kad/wstunnel-go/pkg/auth/ldap
