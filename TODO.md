@@ -20,4 +20,4 @@ Replaces the runner matrix, the `manifest` job and the `build-*` tags with one
 
 ## Publish the EL 10 RPM through COPR
 
-Steps are in the README, "Publishing through COPR". Not set up or tried.
+Steps are in README-rpm.md, "Publishing through COPR". Not set up or tried.
