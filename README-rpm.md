@@ -127,6 +127,26 @@ Then `sshd -t && systemctl reload sshd`. Adding sites later needs no change here
     	copytruncate
     }
 
+### Admin API
+
+By default caddy's admin API listens on `localhost:2019` without authentication,
+so any local process, including a site's PHP, can replace the whole web server
+configuration. Move it to a socket that only caddy (and root) can use:
+
+    semanage fcontext -a -t httpd_var_run_t '/run/caddy(/.*)?'
+    install -d /etc/systemd/system/caddy.service.d
+    printf '[Service]\nRuntimeDirectory=caddy\nRuntimeDirectoryMode=0750\n' \
+        >/etc/systemd/system/caddy.service.d/admin.conf
+
+Add this as the first block of `/etc/caddy/Caddyfile`:
+
+    {
+    	admin unix//run/caddy/admin.sock
+    }
+
+Then `systemctl daemon-reload && systemctl restart caddy`. `systemctl reload`
+keeps working.
+
 ## Adding a site
 
 Set these first; the commands below and in the PHP section use them.
@@ -263,5 +283,6 @@ After the first requests and a forced rotation
     ausearch -m avc -ts recent
 
 The permissions, SFTP, PHP and rotation above were tested in an AlmaLinux 10
-container. SELinux enforcement and the systemd units were not: the labels come
-from reading the EL 10 policy.
+container, and so was the admin socket. SELinux enforcement and the systemd units
+(including the `RuntimeDirectory` drop-in) were not: the labels come from reading
+the EL 10 policy.

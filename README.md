@@ -41,7 +41,9 @@ Dependabot proposes new Caddy images and GitHub Actions versions. It cannot read
 ## RPM for EL 10
 
 `./tools.sh rpm` builds it. [README-rpm.md](README-rpm.md) covers building,
-installing, and setting up sites (layout, SELinux, SFTP users, log rotation).
+installing, and setting up sites (layout, SELinux, SFTP users, PHP, log
+rotation). [README-podman.md](README-podman.md) does the same for the container
+image run by podman.
 
 ## Typical update
 
