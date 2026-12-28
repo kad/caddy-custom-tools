@@ -4,21 +4,23 @@
 RHEL 10, with PHP in containers too. For caddy installed from the RPM see
 [README-rpm.md](README-rpm.md). Do not run both on one host.
 
-Everything the containers use lives under `/srv/web`:
+Sites are where the RPM's `/srv` layout has them, `/srv/SITE/www`. Everything
+else the containers use is under `/srv/web`:
 
-| Path | Content | Owner, mode |
-|---|---|---|
-| `etc/caddy` | `Caddyfile`, `Caddyfile.d/` | `root`, `0755` |
-| `etc/php` | one `php-fpm` config per PHP site | `root`, `0755` |
-| `data`, `config` | caddy's state, certificates and keys | `caddy`, `0750` |
-| `sites/SITE/public` | doc root | `USER:caddy`, `2750` |
-| `sites/SITE/uploads` | writable by PHP, not served | `USER:caddy`, `2770` |
-| `sites/SITE/logs` | access and PHP error logs | `caddy:USER`, `2750` |
-| `sock/SITE` | PHP socket | `USER:caddy`, `2750` |
-| `state/SITE` | PHP sessions | `USER`, `0700` |
+| Path | Content | Owner, mode | SELinux type |
+|---|---|---|---|
+| `/srv/SITE/www/public` | doc root | `USER:caddy`, `2750` | `httpd_sys_content_t` |
+| `/srv/SITE/www/uploads` | writable by PHP, not served | `USER:caddy`, `2770` | `container_file_t` |
+| `/srv/SITE/www/logs` | access and PHP error logs | `caddy:USER`, `2750` | `container_file_t` |
+| `/srv/web/etc/caddy` | `Caddyfile`, `Caddyfile.d/` | `root`, `0755` | `container_file_t` |
+| `/srv/web/etc/php` | one `php-fpm` config per PHP site | `root`, `0755` | `container_file_t` |
+| `/srv/web/data`, `config` | caddy's state, certificates and keys | `caddy`, `0750` | `container_file_t` |
+| `/srv/web/sock/SITE` | PHP socket | `USER:caddy`, `2750` | `container_file_t` |
+| `/srv/web/state/SITE` | PHP sessions | `USER`, `0700` | `container_file_t` |
 
-One SELinux rule labels the tree `container_file_t`. New files inherit it, so
-adding a site needs no SELinux step. Do **not** add `:z` or `:Z` to the volumes.
+The policy labels `/srv/SITE/www` as web content by itself, which containers can
+read but not write. Do **not** add `:z` or `:Z` to the volumes: it would replace
+the labels. `web` cannot be used as a site name.
 
 Only what host services read stays in `/etc`: quadlet units, the sshd block, SSH
 keys and the logrotate file. None of it needs a label change.
@@ -36,12 +38,14 @@ root.
 SELinux:
 
     semanage fcontext -a -t container_file_t '/srv/web(/.*)?'
+    semanage fcontext -a -t container_file_t '/srv/[^/]+/www/uploads(/.*)?'
+    semanage fcontext -a -t container_file_t '/srv/[^/]+/www/logs(/.*)?'
     setsebool -P logrotate_read_inside_containers on
 
 Directories:
 
     install -d -m 0755 /srv/web /srv/web/etc /srv/web/etc/caddy /srv/web/etc/caddy/Caddyfile.d /srv/web/etc/php
-    install -d -m 0755 /srv/web/sites /srv/web/sock /srv/web/state /etc/containers/systemd
+    install -d -m 0755 /srv/web/sock /srv/web/state /etc/containers/systemd
     install -d -o caddy -g caddy -m 0750 /srv/web/data /srv/web/config
     restorecon -R /srv/web
 
@@ -74,8 +78,7 @@ The service, as a [quadlet](https://docs.podman.io/en/latest/markdown/podman-sys
     Volume=/srv/web/etc/caddy:/etc/caddy:ro
     Volume=/srv/web/data:/data
     Volume=/srv/web/config:/config
-    Volume=/srv/web/sites:/srv/web/sites
-    Volume=/srv/web/sock:/srv/web/sock
+    Volume=/srv:/srv
 
     [Service]
     ExecReload=/usr/bin/podman exec caddy caddy reload --config /etc/caddy/Caddyfile
@@ -104,7 +107,7 @@ shell, no password, no forwarding.
     cat >/etc/ssh/sshd_config.d/50-sftp-sites.conf <<EOF
     Match Group sftp-sites
     	ChrootDirectory %h
-    	ForceCommand internal-sftp -u 0027
+    	ForceCommand internal-sftp -d /www -u 0027
     	AuthorizedKeysFile /etc/ssh/authorized_keys/%u
     	AuthenticationMethods publickey
     	DisableForwarding yes
@@ -114,7 +117,7 @@ shell, no password, no forwarding.
 Log rotation:
 
     cat >/etc/logrotate.d/caddy <<EOF
-    /srv/web/sites/*/logs/*.log {
+    /srv/*/www/logs/*.log {
     	daily
     	rotate 14
     	compress
@@ -128,21 +131,23 @@ Log rotation:
 
     site=example.com
     user=example
-    home=/srv/web/sites/$site
+    home=/srv/$site
+    base=$home/www
 
     useradd --no-create-home --home-dir $home --shell /usr/sbin/nologin -G sftp-sites $user
-    install -d -m 0755 $home
-    install -d -o $user -g caddy -m 2750 $home/public
-    install -d -o $user -g caddy -m 2770 $home/uploads
-    install -d -o caddy -g $user -m 2750 $home/logs
+    install -d -m 0755 $home $base
+    install -d -o $user -g caddy -m 2750 $base/public
+    install -d -o $user -g caddy -m 2770 $base/uploads
+    install -d -o caddy -g $user -m 2750 $base/logs
+    restorecon -R $home
     install -m 0644 $user.pub /etc/ssh/authorized_keys/$user
 
     cat >/srv/web/etc/caddy/Caddyfile.d/$site.caddyfile <<EOF
     $site {
-    	root * $home/public
+    	root * $base/public
     	file_server
     	log {
-    		output file $home/logs/access.log {
+    		output file $base/logs/access.log {
     			roll_disabled
     			mode 0640
     		}
@@ -170,8 +175,8 @@ variables from "Adding a site" still set:
     state=/srv/web/state/$site
     install -d -o $user -g caddy -m 2750 $sock
     install -d -o $user -g $user -m 0700 $state
-    install -d -o $user -g caddy -m 2770 $home/uploads/.tmp
-    install -o $user -g $user -m 0640 /dev/null $home/logs/php-error.log
+    install -d -o $user -g caddy -m 2770 $base/uploads/.tmp
+    install -o $user -g $user -m 0640 /dev/null $base/logs/php-error.log
 
     cat >/srv/web/etc/php/$site.conf <<EOF
     [global]
@@ -184,9 +189,9 @@ variables from "Adding a site" still set:
     pm = ondemand
     pm.max_children = 10
     php_admin_value[session.save_path] = $state
-    php_admin_value[upload_tmp_dir] = $home/uploads/.tmp
-    php_admin_value[sys_temp_dir] = $home/uploads/.tmp
-    php_admin_value[error_log] = $home/logs/php-error.log
+    php_admin_value[upload_tmp_dir] = $base/uploads/.tmp
+    php_admin_value[sys_temp_dir] = $base/uploads/.tmp
+    php_admin_value[error_log] = $base/logs/php-error.log
     php_admin_flag[log_errors] = on
     EOF
 
@@ -202,9 +207,9 @@ variables from "Adding a site" still set:
     SecurityLabelLevel=s0
     Exec=php-fpm --fpm-config /etc/php-site.conf
     Volume=/srv/web/etc/php/$site.conf:/etc/php-site.conf:ro
-    Volume=$home/public:$home/public:ro
-    Volume=$home/uploads:$home/uploads
-    Volume=$home/logs/php-error.log:$home/logs/php-error.log
+    Volume=$base/public:$base/public:ro
+    Volume=$base/uploads:$base/uploads
+    Volume=$base/logs/php-error.log:$base/logs/php-error.log
     Volume=$sock:$sock
     Volume=$state:$state
 
@@ -235,9 +240,6 @@ Add to the site's Caddyfile, before `file_server`, then `systemctl reload caddy`
   that sets permissions itself (`sftp -p`, `chmod`) can override it.
 - To remove access, delete the key file; `gpasswd -d USER sftp-sites` alone would
   leave the user on the server's default SSH settings.
-- With one label for the whole tree, SELinux keeps the containers out of the rest
-  of the host but does not separate sites or protect the code. The volume list
-  (code read-only for PHP, one site per PHP container) and file permissions do.
 
 ## Checking
 
