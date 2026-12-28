@@ -6,9 +6,10 @@
 #   tools.sh bump-obs OSC_DIR [VER]    regenerate the OBS package sources
 #   tools.sh bump-freebsd REPO_DIR     write plugins.txt into the port Makefile
 #   tools.sh docker [VER]              build the image $IMAGE (default caddy-custom)
+#   tools.sh rpm [OUT_DIR] [VER]       EL 10 RPM + SRPM (default: ./rpm-out)
 #
 # Needs: git, go (>= what go.mod of the new caddy/plugins asks), curl, tar, diff.
-# "docker" needs only git and docker.
+# "docker" needs only git and docker; "rpm" also needs podman (or CONTAINER=docker).
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -102,16 +103,12 @@ PY
 	echo "update the ports tree first. Then: make package (see README of the port repo)."
 }
 
-cmd_bump_obs() {
-	local osc=${1:?OSC_DIR}; local ver=${2:-latest}
-	[ -f "$osc/caddy.spec" ] || die "$osc/caddy.spec not found"
-	[ "$ver" = latest ] && ver=$(latest_caddy)
-	ver=${ver#v}
-	local w; w=$(mktemp -d); echo "work dir: $w"
-	export GOTOOLCHAIN=${GOTOOLCHAIN:-local}
-
+# vendor_sources WORKDIR VER: WORKDIR/caddy-VER.tar.gz (pristine source),
+# caddy-custom-plugins.patch, new/vendor/ and commit (of the caddy tag)
+vendor_sources() {
+	local w=$1 ver=$2
 	git clone -q --depth 1 --branch "v$ver" "$CADDY_REPO" "$w/src" 2>/dev/null || die "no caddy tag v$ver"
-	local commit; commit=$(git -C "$w/src" rev-parse HEAD)
+	git -C "$w/src" rev-parse HEAD >"$w/commit"
 	rm -rf "$w/src/.git"
 	mv "$w/src" "$w/orig"; mkdir "$w/orig-top"; mv "$w/orig" "$w/orig-top/caddy-$ver"
 	cp -r "$w/orig-top/caddy-$ver" "$w/new"
@@ -139,8 +136,20 @@ cmd_bump_obs() {
 	( cd "$w" && diff -uN -r a b || true ) |
 		sed -E '/^diff /d; s#^(---|\+\+\+) (a|b)/([^\t]*)\t.*#\1 \2/\3#' >"$w/caddy-custom-plugins.patch"
 
-	# tarballs: pristine source and vendor/
+	# tarball of the pristine source
 	tar -C "$w/orig-top" -czf "$w/caddy-$ver.tar.gz" "caddy-$ver"
+}
+
+cmd_bump_obs() {
+	local osc=${1:?OSC_DIR}; local ver=${2:-latest}
+	[ -f "$osc/caddy.spec" ] || die "$osc/caddy.spec not found"
+	[ "$ver" = latest ] && ver=$(latest_caddy)
+	ver=${ver#v}
+	local w; w=$(mktemp -d); echo "work dir: $w"
+	export GOTOOLCHAIN=${GOTOOLCHAIN:-local}
+
+	vendor_sources "$w" "$ver"
+	local commit; commit=$(cat "$w/commit")
 	tar -C "$w/new" -czf "$w/vendor.tar.gz" vendor
 
 	# verify exactly what OBS will do: unpack, vendor, patch, build
@@ -183,10 +192,29 @@ $(dep_lines | awk 'NF {print "  * (pinned dependency) " $1 " " $2}')
 	echo "generated here; add bullet points if wanted. Work dir kept: $w"
 }
 
+# the caddy version the Dockerfile builds (Dependabot bumps it there)
+pinned_version() {
+	local v; v=$(sed -n 's/^FROM caddy:\([0-9.]*\)-alpine$/\1/p' "$HERE/Dockerfile")
+	[ -n "$v" ] || die "no caddy version in the Dockerfile"
+	echo "$v"
+}
+
+# check_modules CMD...: CMD runs a command where the built caddy is installed
+check_modules() {
+	local mods mod _
+	mods=$("$@" caddy list-modules --packages)
+	while read -r mod _; do
+		grep -qF " $mod" <<<"$mods" || die "module $mod missing from the build"
+	done < <(plugin_lines)
+	# packages are not caddy modules, list-modules never names them
+	while read -r mod; do
+		"$@" grep -qaF "$mod.init" /usr/bin/caddy || die "package $mod missing from the build"
+	done < <(pkg_lines)
+}
+
 cmd_docker() {
-	local image=${IMAGE:-caddy-custom} pinned ver mods mod _ suffix
-	pinned=$(sed -n 's/^FROM caddy:\([0-9.]*\)-alpine$/\1/p' "$HERE/Dockerfile")
-	[ -n "$pinned" ] || die "no caddy version in the Dockerfile"
+	local image=${IMAGE:-caddy-custom} pinned ver suffix
+	pinned=$(pinned_version)
 	ver=${1:-$pinned}; ver=${ver#v}
 	local args=(-t "$image:$ver" -t "$image:$ver-alpine")
 	if [ "$ver" = "$pinned" ]; then
@@ -199,15 +227,76 @@ cmd_docker() {
 	fi
 	docker build --pull "${args[@]}" "$HERE"
 	[[ $(docker run --rm "$image:$ver" caddy version) == "v$ver"* ]] || die "image does not report v$ver"
-	mods=$(docker run --rm "$image:$ver" caddy list-modules --packages)
-	while read -r mod _; do
-		grep -qF " $mod" <<<"$mods" || die "module $mod missing from the image"
-	done < <(plugin_lines)
-	# packages are not caddy modules, list-modules never names them
-	while read -r mod; do
-		docker run --rm "$image:$ver" grep -qaF "$mod.init" /usr/bin/caddy || die "package $mod missing from the image"
-	done < <(pkg_lines)
+	check_modules docker run --rm "$image:$ver"
 	echo "built $image:$ver"
+}
+
+# EPEL's own spec, rebuilt with our modules: the package stays "caddy" and keeps
+# EPEL's units, SELinux labels, default config and patches
+cmd_rpm() {
+	local out=${1:-$HERE/rpm-out} ver=${2:-}
+	[ -n "$ver" ] || ver=$(pinned_version)
+	ver=${ver#v}
+	local engine=${CONTAINER:-podman} image=${EL_IMAGE:-docker.io/library/almalinux:10}
+	mkdir -p "$out"; out=$(cd "$out" && pwd)
+	local w; w=$(mktemp -d); echo "work dir: $w"
+	export GOTOOLCHAIN=${GOTOOLCHAIN:-local}
+
+	git clone -q --depth 1 --branch "${EPEL_BRANCH:-epel10}" "${EPEL_REPO:-https://src.fedoraproject.org/rpms/caddy.git}" "$w/rpm" ||
+		die "cannot clone the EPEL spec"
+	echo "EPEL spec: commit $(git -C "$w/rpm" rev-parse --short HEAD)"
+	rm -rf "$w/rpm/.git"
+
+	vendor_sources "$w" "$ver"
+	cp "$w/caddy-$ver.tar.gz" "$w/caddy-custom-plugins.patch" "$w/rpm/"
+	tar -C "$w/new" -cjf "$w/rpm/caddy-$ver-vendor.tar.bz2" vendor
+
+	# Release 100.* sorts above EPEL's builds of the same version, the timestamp
+	# above our own earlier ones. %autorelease/%autochangelog need dist-git history.
+	local rel who
+	rel="100.kad.$(date -u +%Y%m%d%H%M)"
+	who="${CHANGELOG_AUTHOR:-$(git config user.name) - $(git config user.email)}"
+	sed -i -e "s/^Version:.*/Version:        $ver/" \
+		-e "s/^Release:.*/Release:        $rel%{?dist}/" \
+		-e '/^Patch:/a Patch:          caddy-custom-plugins.patch' \
+		-e '/^%changelog/,$d' "$w/rpm/caddy.spec"
+	{
+		echo '%changelog'
+		echo "* $(LC_ALL=C date -u '+%a %b %d %Y') $who - $ver-$rel"
+		echo '- Rebuild of the EPEL package with bundled modules:'
+		plugin_lines | awk '{print "  " $1 " " $2}'
+		pkg_lines | sed 's/^/  /'
+		dep_lines | awk 'NF {print "  (pinned dependency) " $1 " " $2}'
+	} >>"$w/rpm/caddy.spec"
+
+	cat >"$w/rpm/build.sh" <<'SH'
+set -euxo pipefail
+dnf -y install epel-release dnf-plugins-core
+dnf config-manager --set-enabled crb
+dnf -y install rpm-build
+dnf -y builddep /src/caddy.spec
+top=/tmp/rpmbuild
+rb() { rpmbuild --define "_topdir $top" --define "_sourcedir /src" "$@" /src/caddy.spec; }
+# the modules add licenses: take the License tag from the vendored tree
+rb -bp
+tree=$(dirname "$(find $top/BUILD -name go.mod -not -path '*/vendor/*' -print -quit)")
+lic=$(go_vendor_license --config /src/go-vendor-tools.toml --path "$tree" report expression | tail -1)
+sed -i "s|^License:.*|License:        $lic|" /src/caddy.spec
+rm -rf $top
+rb -ba
+cp $top/RPMS/*/*.rpm $top/SRPMS/*.rpm /out/
+SH
+	"$engine" run --rm --pull=newer -v "$w/rpm:/src:Z" -v "$out:/out:Z" "$image" bash /src/build.sh
+
+	# install into a clean system and check what got installed
+	local rpm cid
+	rpm=$(cd "$out" && ls caddy-"$ver"-"$rel".*."$(uname -m)".rpm)
+	cid=$("$engine" run -d --rm --stop-signal=KILL -v "$out:/out:ro,z" "$image" sleep 600)
+	trap "$engine rm -f $cid >/dev/null" EXIT
+	"$engine" exec "$cid" bash -c "dnf -q -y install epel-release && dnf -q -y install /out/$rpm"
+	[[ $("$engine" exec "$cid" caddy version) == "v$ver"* ]] || die "installed caddy does not report v$ver"
+	check_modules "$engine" exec "$cid"
+	echo "built and verified: $out/$rpm (SRPM next to it)"
 }
 
 case "${1:-}" in
@@ -216,5 +305,6 @@ case "${1:-}" in
 	bump-obs) shift; cmd_bump_obs "$@" ;;
 	bump-freebsd) shift; cmd_bump_freebsd "$@" ;;
 	docker) shift; cmd_docker "$@" ;;
-	*) sed -n '2,12p' "$0"; exit 2 ;;
+	rpm) shift; cmd_rpm "$@" ;;
+	*) sed -n '2,13p' "$0"; exit 2 ;;
 esac
