@@ -30,9 +30,10 @@ Modules come from `plugins.txt`.
         -v $PWD/Caddyfile:/etc/caddy/Caddyfile -v caddy_data:/data \
         ghcr.io/kad/caddy-custom
 
-GitHub Actions publishes `ghcr.io/kad/caddy-custom:VER`, `:VER-alpine`, `:alpine` and `:latest` (amd64)
+GitHub Actions publishes `ghcr.io/kad/caddy-custom:VER`, `:VER-alpine`, `:alpine` and `:latest` (amd64 and arm64)
 when the image sources change on `master`, and on manual dispatch. Pull requests
-are built and checked, not published.
+are built and checked, not published. The `build-amd64` and `build-arm64` tags
+are the per-architecture inputs of those tags.
 
 Dependabot proposes new Caddy images and GitHub Actions versions. It cannot read
 `plugins.txt`: modules are still updated with `./tools.sh update-plugins`.

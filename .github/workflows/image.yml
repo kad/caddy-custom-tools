@@ -8,13 +8,20 @@ on:
     paths: [Dockerfile, .dockerignore, plugins.txt, tools.sh, .github/workflows/image.yml]
   workflow_dispatch:
 
+concurrency:
+  group: image-${{ github.ref }}
+
 permissions:
   contents: read
   packages: write
 
 jobs:
   image:
-    runs-on: ubuntu-latest
+    # native runners, so that tools.sh can run and check each image
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, ubuntu-26.04-arm]
+    runs-on: ${{ matrix.runner }}
     env:
       IMAGE: ghcr.io/${{ github.repository_owner }}/caddy-custom
     steps:
@@ -26,5 +33,29 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - run: docker push --all-tags "$IMAGE"
+      - run: |
+          arch=$(dpkg --print-architecture)
+          docker tag "$IMAGE:latest" "$IMAGE:build-$arch"
+          docker push "$IMAGE:build-$arch"
         if: github.event_name != 'pull_request'
+
+  # publish the tags only when both architectures passed
+  manifest:
+    needs: image
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/caddy-custom
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - run: |
+          ver=$(sed -n 's/^FROM caddy:\([0-9.]*\)-alpine$/\1/p' Dockerfile)
+          [ -n "$ver" ]
+          docker buildx imagetools create \
+            -t "$IMAGE:$ver" -t "$IMAGE:$ver-alpine" -t "$IMAGE:alpine" -t "$IMAGE:latest" \
+            "$IMAGE:build-amd64" "$IMAGE:build-arm64"
